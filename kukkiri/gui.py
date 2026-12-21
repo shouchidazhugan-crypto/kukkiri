@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QLocale, QProcess, QProcessEnvironment, QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QLocale, QProcess, QProcessEnvironment, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QPainter, QPalette, QPen, QPixmap
 from kukkiri.cli import LTX_MIN_SIZE_PCT, LTX_MIN_VRAM_GB, VIDEO_EXTS, _seconds, collect_videos
 from kukkiri.constants import DISCORD_INVITES, HF_REPO, PUBLIC_REPO
@@ -40,6 +40,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
+    QSplitter,
     QStyle,
     QTableWidget,
     QTableWidgetItem,
@@ -562,6 +564,15 @@ LTX_STRENGTH_HELP = ("1.0 suits most videos. If restored areas show shapes or de
                      "there, set it to 0.7. Any value other than 1.0 downloads a 1.3 GB file once.")
 
 
+class SettingsScrollArea(QScrollArea):
+    def eventFilter(self, obj, event):
+        # Scrolling past a field should not change the processing settings.
+        if event.type() == QEvent.Type.Wheel and isinstance(obj, (QComboBox, QDoubleSpinBox)):
+            self.wheelEvent(event)
+            return True
+        return super().eventFilter(obj, event)
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -781,7 +792,18 @@ class MainWindow(QMainWindow):
                 row.addStretch()
                 label = named
             form.addRow(label, field)
-            form.setRowVisible(form.rowCount() - 1, False)
+
+        fields = QWidget()
+        form.setContentsMargins(0, 3, 6, 3)
+        form.setSizeConstraint(QFormLayout.SizeConstraint.SetMinimumSize)
+        fields.setLayout(form)
+        settings_area = SettingsScrollArea()
+        settings_area.setFrameShape(QScrollArea.Shape.NoFrame)
+        settings_area.setWidgetResizable(True)
+        settings_area.setWidget(fields)
+        settings_area.setMinimumHeight(120)
+        for field in fields.findChildren(QComboBox) + fields.findChildren(QDoubleSpinBox):
+            field.installEventFilter(settings_area)
 
         self.table = QTableWidget(0, len(COLS))
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -805,8 +827,9 @@ class MainWindow(QMainWindow):
         self.advanced_btn = QPushButton()
         self.advanced_btn.setFlat(True)
         self.advanced_btn.setCheckable(True)
-        self.advanced_btn.toggled.connect(lambda on: [form.setRowVisible(row, on) for row in range(form.rowCount())])
+        self.advanced_btn.toggled.connect(settings_area.setVisible)
         self.advanced_btn.setChecked(bool(self.outdir.text()))
+        settings_area.setHidden(not self.advanced_btn.isChecked())
         self.previews = QCheckBox()
         self.previews.setChecked(self.settings.value("previews", "false") == "true")
         self.previews.toggled.connect(lambda on: self.settings.setValue("previews", "true" if on else "false"))
@@ -868,7 +891,7 @@ class MainWindow(QMainWindow):
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(2000)
-        self.log.setFixedHeight(130)
+        self.log.setMinimumHeight(42)
         self._full_log: list[str] = []
         self._log_stage, self._log_tick = None, 0.0
         log_label = QLabel()
@@ -899,11 +922,26 @@ class MainWindow(QMainWindow):
 
         root = QVBoxLayout()
         root.addLayout(top)
-        root.addLayout(form)
-        root.addWidget(self.table, 1)
-        root.addLayout(buttons)
-        root.addLayout(log_row)
-        root.addWidget(self.log)
+        panes = QSplitter(Qt.Orientation.Vertical)
+        panes.setChildrenCollapsible(False)
+        panes.setHandleWidth(7)
+        panes.setStyleSheet("QSplitter::handle { background: palette(mid); margin: 2px 0; }"
+                            "QSplitter::handle:hover { background: palette(highlight); }")
+        panes.addWidget(settings_area)
+        queue = QWidget()
+        queue_layout = QVBoxLayout(queue)
+        queue_layout.setContentsMargins(0, 0, 0, 0)
+        queue_layout.addWidget(self.table, 1)
+        queue_layout.addLayout(buttons)
+        panes.addWidget(queue)
+        logs = QWidget()
+        log_layout = QVBoxLayout(logs)
+        log_layout.setContentsMargins(0, 0, 0, 0)
+        log_layout.addLayout(log_row)
+        log_layout.addWidget(self.log)
+        panes.addWidget(logs)
+        panes.setSizes([360, 150, 100])
+        root.addWidget(panes, 1)
         w = QWidget()
         w.setLayout(root)
         self.setCentralWidget(w)
